@@ -64,6 +64,11 @@ CODES: dict[str, tuple[str, str]] = {
         WARNING,
         "An evidence selector does not match the text source file it cites inside the package.",
     ),
+    "C012_TRANSLATION_SAME_TAG": (
+        WARNING,
+        "A translation is tagged with its node's own language; it is ignored, and the default file answers for that "
+        "language.",
+    ),
     # Encrypted packages (moca-encrypted-package.md)
     "E001_ENCRYPTED_NO_KEY": (
         ERROR,
@@ -101,6 +106,10 @@ CODES: dict[str, tuple[str, str]] = {
         ERROR,
         "A package attestation verifies, but its signer has `ids` in the trust root that do not cover this package id.",
     ),
+    "A011_SIGNER_SCOPE_WIDE": (
+        WARNING,
+        "A signer's ids entry in the trust root names no host or path, so it covers every package under a scheme.",
+    ),
     "R001_MEMBER_UNRESOLVED": (WARNING, "A member could not be resolved by the host resolver."),
     "R002_MEMBER_DIGEST_MISMATCH": (ERROR, "A resolved member does not match its pinned digest."),
     "R003_MEMBER_CYCLE": (ERROR, "Members form a cycle."),
@@ -135,6 +144,16 @@ CODES: dict[str, tuple[str, str]] = {
         "An ontology file or concept binding relies on something a Reader would have to fetch or resolve.",
     ),
     "O005_STRUCTURE_CYCLE": (WARNING, "requires, broader or hasPart forms a cycle."),
+    "O006_EDITION_GROUP_INVALID": (
+        WARNING,
+        "An edition group names no member, no edition of its slot as default, or two defaults; the statement is "
+        "ignored.",
+    ),
+    "O007_EDITION_NOT_COVERED": (
+        INFO,
+        "A slot lists an edition that no signer of its composite covers, so the slot groups it and hides none of its "
+        "records.",
+    ),
     "S001_SIDECAR_INVALID": (ERROR, "index.json does not validate against the sidecar schema."),
     "S002_SIDECAR_TARGET_MISMATCH": (ERROR, "The sidecar is bound to a different package id or version."),
     "S003_SIDECAR_STALE": (WARNING, "The sidecar digest does not match the package; the sidecar is ignored."),
@@ -159,6 +178,23 @@ CODES: dict[str, tuple[str, str]] = {
         WARNING,
         "A search stopped at a bound the host set before limit records passed the gate; better-matching records that "
         "pass may exist.",
+    ),
+    "S011_STATE_MISSING": (
+        WARNING,
+        "A store search withheld records because a package state each depends on (its own package's, a composing "
+        "package's, or one whose relations act on it) was asked for and not given.",
+    ),
+    "S012_EDITION_SLOT_EMPTY": (
+        INFO,
+        "An edition group left out records for its chosen edition, and the search returned nothing from that edition.",
+    ),
+    "S013_EDITION_SLOTS_DISAGREE": (
+        WARNING,
+        "Two edition groups that may leave out records chose different editions, so one of them left nothing out.",
+    ),
+    "S014_LOCALE_TRIMMED": (
+        INFO,
+        "Locale entries past the 16th, or longer than 35 characters, were dropped from a search.",
     ),
     # Creators' terms (contract §15)
     "U001_TERMS_INVALID": (

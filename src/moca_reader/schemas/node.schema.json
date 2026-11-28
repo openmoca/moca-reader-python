@@ -207,6 +207,43 @@
       },
       "additionalProperties": false
     },
+    "track": {
+      "type": "object",
+      "description": "A timed text track (spec/moca-package-spec.md §5.7).",
+      "required": [
+        "media",
+        "source",
+        "language"
+      ],
+      "properties": {
+        "media": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "language": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*(?![\\s\\S])"
+        },
+        "kind": {
+          "enum": [
+            "subtitles",
+            "captions",
+            "descriptions",
+            "chapters"
+          ]
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        }
+      },
+      "additionalProperties": false
+    },
     "source": {
       "type": "object",
       "required": [
@@ -327,6 +364,13 @@
             "$ref": "#/$defs/media"
           }
         },
+        "tracks": {
+          "type": "array",
+          "description": "Timed text tracks for the node's media: captions, subtitles, descriptions or chapters, each a WebVTT source with the media description it belongs to, its language, kind and label (spec/moca-package-spec.md §5.7).",
+          "items": {
+            "$ref": "#/$defs/track"
+          }
+        },
         "date_published": {
           "type": "string",
           "anyOf": [
@@ -361,6 +405,11 @@
             },
             "additionalProperties": false
           }
+        },
+        "language": {
+          "type": "string",
+          "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*(?![\\s\\S])",
+          "description": "The node's language when it is not the package's, in a default-language file only (spec/moca-package-spec.md §5.3, §5.4)."
         },
         "contributors": {
           "type": "array",

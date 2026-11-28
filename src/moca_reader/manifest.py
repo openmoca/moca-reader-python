@@ -219,7 +219,9 @@ def check_manifest(manifest: Any, diagnostics: Diagnostics, known_profiles: Iter
 
 
 # Package spec §7.2: the core relation types.
-CORE_RELATION_TYPES = frozenset({"supersedes", "amends", "conflictsWith", "crossReferences", "isPartOf"})
+CORE_RELATION_TYPES = frozenset(
+    {"supersedes", "amends", "conflictsWith", "crossReferences", "isPartOf", "translationOf", "editionOf"}
+)
 
 # Relation types each recognised profile defines. None does yet.
 PROFILE_RELATION_TYPES: dict[str, tuple[str, ...]] = {}

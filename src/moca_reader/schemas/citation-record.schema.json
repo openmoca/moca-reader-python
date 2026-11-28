@@ -184,6 +184,47 @@
             "additionalProperties": false
           }
         },
+        "tracks": {
+          "type": "array",
+          "description": "The node's timed text tracks that stand (spec/moca-package-spec.md §5.7), each with its kind.",
+          "items": {
+            "type": "object",
+            "required": [
+              "media",
+              "source",
+              "language",
+              "kind"
+            ],
+            "properties": {
+              "media": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1
+              },
+              "language": {
+                "type": "string",
+                "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*(?![\\s\\S])"
+              },
+              "kind": {
+                "enum": [
+                  "subtitles",
+                  "captions",
+                  "descriptions",
+                  "chapters"
+                ]
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              }
+            },
+            "additionalProperties": false
+          }
+        },
         "contributors": {
           "type": "array",
           "description": "The node's own moca.contributors, as written, when they match the node schema (Reader contract section 7). Images that fail their check are left out.",
