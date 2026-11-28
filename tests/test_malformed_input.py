@@ -245,7 +245,6 @@ def test_the_step_by_step_check_used_on_windows_refuses_links(tmp_path: Path) ->
         _read_checking_each_step(str(root), ["content", "a.md"], 1 << 20)
 
 
-
 @pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="needs POSIX symbolic links")
 def test_the_step_by_step_check_refuses_a_folder_swapped_after_the_checks(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch

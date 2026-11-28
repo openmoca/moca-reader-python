@@ -104,6 +104,8 @@ def directory_source(root: str | os.PathLike[str], limits: dict[str, int] | None
     root_dir = os.fspath(root)
     lim = {**DEFAULT_LIMITS, **(limits or {})}
     read_bytes = [0]
+    # Each listed file's device and inode: a read must open that same file (contract §3).
+    identities: dict[str, tuple[int, int]] = {}
 
     def walk() -> list[SourceEntry]:
         out: list[SourceEntry] = []
@@ -130,6 +132,7 @@ def directory_source(root: str | os.PathLike[str], limits: dict[str, int] | None
                     visit(abs_path, rel)
                 elif stat.S_ISREG(st.st_mode):
                     out.append(SourceEntry(rel, "file", st.st_size))
+                    identities[rel] = (st.st_dev, st.st_ino)
                 else:
                     out.append(SourceEntry(rel, "other"))
 
@@ -146,7 +149,7 @@ def directory_source(root: str | os.PathLike[str], limits: dict[str, int] | None
     def read(path: str) -> bytes:
         # Contract §3: never follow a link, including one swapped in after listing, at any step of the path. At
         # most one byte past the limit is read.
-        data = _read_no_follow(root_dir, path.split("/"), lim["maxBytes"] - read_bytes[0] + 1)
+        data = _read_no_follow(root_dir, path.split("/"), lim["maxBytes"] - read_bytes[0] + 1, identities.get(path))
         read_bytes[0] += len(data)
         if read_bytes[0] > lim["maxBytes"]:
             raise TargetError("T003_ARCHIVE_REJECTED", f"directory exceeds the {lim['maxBytes']}-byte limit")
@@ -165,17 +168,28 @@ def _is_link(st: os.stat_result) -> bool:
     return stat.S_ISLNK(st.st_mode) or getattr(st, "st_reparse_tag", 0) in _WINDOWS_LINK_TAGS
 
 
-def _read_no_follow(root: str, parts: list[str], most: int) -> bytes:
+def _check_opened(st: os.stat_result, parts: list[str], listed: tuple[int, int] | None) -> None:
+    """The open file must be a regular file and, when it was listed, the same file (device and inode), however the
+    path led to it."""
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError(f"{'/'.join(parts)} is no longer a regular file")
+    if listed is not None and (st.st_dev, st.st_ino) != listed:
+        raise OSError(f"{'/'.join(parts)} is not the file that was listed")
+
+
+def _read_no_follow(root: str, parts: list[str], most: int, listed: tuple[int, int] | None = None) -> bytes:
     """The bytes of a regular file under ``root`` (the host's), never through a symbolic link at any step.
 
     Where the platform has them (POSIX), each directory and the file are opened relative to the one before with
     O_NOFOLLOW, and what was opened is checked, not the path. Elsewhere (Windows has neither O_NOFOLLOW nor
     O_DIRECTORY), each step of the path is checked with lstat, links and junctions refused, before the file is read.
+    Either way the open file must be the one listed (``listed``, its device and inode), so a link swapped in between
+    the checks and the open leads to another file and is refused.
     """
     if sys.platform == "win32":
-        return _read_checking_each_step(root, parts, most)
+        return _read_checking_each_step(root, parts, most, listed)
     if os.open not in os.supports_dir_fd:
-        return _read_checking_each_step(root, parts, most)
+        return _read_checking_each_step(root, parts, most, listed)
     directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         for part in parts[:-1]:
@@ -188,12 +202,11 @@ def _read_no_follow(root: str, parts: list[str], most: int) -> bytes:
         os.close(directory)
     with os.fdopen(fd, "rb") as f:
         st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError(f"{'/'.join(parts)} is no longer a regular file")
+        _check_opened(st, parts, listed)
         return _read_bounded(f, st.st_size, most)
 
 
-def _read_checking_each_step(root: str, parts: list[str], most: int) -> bytes:
+def _read_checking_each_step(root: str, parts: list[str], most: int, listed: tuple[int, int] | None = None) -> bytes:
     here = root
     for part in parts:
         here = os.path.join(here, part)
@@ -201,8 +214,7 @@ def _read_checking_each_step(root: str, parts: list[str], most: int) -> bytes:
             raise OSError(f"{'/'.join(parts)} has a symbolic link or junction in its path")
     with open(here, "rb") as f:
         st = os.fstat(f.fileno())
-        if not stat.S_ISREG(st.st_mode):
-            raise OSError(f"{'/'.join(parts)} is no longer a regular file")
+        _check_opened(st, parts, listed)
         return _read_bounded(f, st.st_size, most)
 
 

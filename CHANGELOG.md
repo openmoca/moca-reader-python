@@ -2,6 +2,15 @@
 
 All notable changes to `moca-reader`. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased: 0.8.0
+
+### Fixed (directory source)
+
+- **The open file must be the one listed.** The directory source records each file's device and inode when it lists
+  the package, and a read refuses a handle that is another file. On POSIX each step was already opened without
+  following a link; the step-by-step check used on Windows (no `O_NOFOLLOW`) checked the path and then opened it by
+  path, so a folder swapped for a link in between was followed. Test in `tests/test_malformed_input.py`.
+
 ## [0.7.0] - 2026-11-15
 
 For moca-spec 0.7.0 ([moca-spec#5](https://github.com/openmoca/moca-spec/issues/5) and
