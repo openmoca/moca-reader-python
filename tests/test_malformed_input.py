@@ -15,6 +15,7 @@ import pytest
 
 from moca_reader import Library, bind_sidecar, read_package
 from moca_reader import reader as reader_module
+from moca_reader import source as source_module
 from moca_reader._js import MAX_NESTING, json_loads, json_nesting_scan, parse_date
 from moca_reader.diagnostics import Diagnostics
 from moca_reader.evidence_text import html_text
@@ -242,6 +243,34 @@ def test_the_step_by_step_check_used_on_windows_refuses_links(tmp_path: Path) ->
     (root / "content").symlink_to(elsewhere, target_is_directory=True)
     with pytest.raises(OSError, match="symbolic link"):
         _read_checking_each_step(str(root), ["content", "a.md"], 1 << 20)
+
+
+
+@pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="needs POSIX symbolic links")
+def test_the_step_by_step_check_refuses_a_folder_swapped_after_the_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Windows has no O_NOFOLLOW, so each step is checked and then the file is opened by path. A folder swapped for a
+    # link between the last check and the open leads to another file; the read must open the file that was listed.
+    root = Path(package(tmp_path / "p", {"moca.json": json.dumps(MANIFEST), "content/a.md": NODE}))
+    elsewhere = Path(package(tmp_path / "elsewhere", {"a.md": "host file"}))
+    source = directory_source(root)
+    assert [e.path for e in source.list()] == ["content/a.md", "moca.json"]
+    real_open = open
+
+    def swap_then_open(path: str, *args: object, **kwargs: object) -> object:
+        (root / "content" / "a.md").unlink()
+        (root / "content").rmdir()
+        (root / "content").symlink_to(elsewhere, target_is_directory=True)
+        return real_open(path, *args, **kwargs)  # type: ignore[call-overload]
+
+    monkeypatch.setattr(source_module, "sys", type("Win", (), {"platform": "win32"}))
+    monkeypatch.setattr(source_module, "open", swap_then_open, raising=False)
+    try:
+        data = source.read("content/a.md")
+    except OSError:
+        return  # refused: correct
+    assert data != b"host file", "read a file through a folder swapped for a link"
 
 
 TTL = "@prefix ex: <https://example.com/> .\n"
