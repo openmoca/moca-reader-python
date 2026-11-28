@@ -4,7 +4,21 @@
   "packages": {
     "afh": "examples/pdf/airplane-flying-handbook",
     "yt": "examples/youtube/playlist",
-    "kb": "examples/support-kb"
+    "kb": "examples/support-kb",
+    "lookup": "conformance/fixtures/languages/lookup",
+    "scripts": "conformance/fixtures/languages/scripts",
+    "retired": "conformance/fixtures/languages/retired-translation",
+    "node-language": "conformance/fixtures/languages/node-language-mixed",
+    "ed-de": "conformance/fixtures/languages/editions/de",
+    "ed-en": "conformance/fixtures/languages/editions/en",
+    "ed-fr": "conformance/fixtures/languages/editions/fr",
+    "ed-pt-BR": "conformance/fixtures/languages/editions/pt-BR",
+    "ed-pt-PT": "conformance/fixtures/languages/editions/pt-PT",
+    "course": {
+      "path": "conformance/fixtures/languages/course-signed",
+      "members": ["conformance/fixtures/languages/editions", "conformance/fixtures/languages/relations"],
+      "trustRoot": "conformance/fixtures/trust-root.json"
+    }
   },
   "sidecars": {
     "afh-lex": { "package": "afh", "chunk": "headings" },
@@ -18,7 +32,8 @@
     "afh": ["how do I recover from a spin", "crosswind landing technique", "engine failure after takeoff", "stall warning horn", "visual illusions when flying at night", "what is ground effect"],
     "yt": ["how do agents call tools", "keyword versus vector search", "human in the loop checkpoints"],
     "kb": ["refund window", "remboursement", "delete my account"],
-    "mixed": ["refund window", "orchestration of agents", "landing flare"]
+    "mixed": ["refund window", "orchestration of agents", "landing flare"],
+    "languages": ["lesson", "lesson leçon", "introduction", "page texte", "body text"]
   },
   "scenarios": [
     { "name": "afh lexical, no sidecar", "load": [["afh"]], "backend": "lexical", "queries": "afh" },
@@ -38,6 +53,23 @@
     { "name": "playlist dense (WebVTT)", "load": [["yt", "yt-dense"]], "backend": "dense", "queries": "yt" },
     { "name": "kb lexical, fr", "load": [["kb"]], "backend": "lexical", "locale": "fr", "queries": "kb" },
     { "name": "kb lexical, public audience", "load": [["kb"]], "backend": "lexical", "audiences": ["public"], "queries": "kb" },
-    { "name": "kb dense, fr", "load": [["kb", "kb-dense"]], "backend": "dense", "locale": "fr", "queries": "kb" }
+    { "name": "kb dense, fr", "load": [["kb", "kb-dense"]], "backend": "dense", "locale": "fr", "queries": "kb" },
+    { "name": "lookup lexical, locale list", "load": [["lookup"]], "backend": "lexical", "locale": ["de", "pt-PT", "en"], "queries": "languages" },
+    { "name": "lookup store, locale list", "load": [["lookup"]], "backend": "store-lexical", "locale": ["pt-AO", "en-GB"], "queries": "languages" },
+    { "name": "lookup lexical, locale list over the cap", "load": [["lookup"]], "backend": "lexical", "locale": ["xa", "xb", "xc", "xd", "xe", "xf", "xg", "xh", "xi", "xj", "xk", "xl", "xm", "xn", "xo", "xp", "pt-PT"], "queries": "languages" },
+    { "name": "scripts lexical, script guard", "load": [["scripts"]], "backend": "lexical", "locale": ["zh-Hant-TW", "sr-Latn", "en"], "queries": "languages" },
+    { "name": "retired translation lexical, fr", "load": [["retired"]], "backend": "lexical", "locale": "fr", "queries": "languages" },
+    { "name": "retired translation store, fr", "load": [["retired"]], "backend": "store-lexical", "locale": "fr", "queries": "languages" },
+    { "name": "node language lexical, localeMode only", "load": [["node-language"]], "backend": "lexical", "locale": "fr", "localeMode": "only", "queries": "languages" },
+    { "name": "editions lexical, localeMode first", "load": [["ed-de"], ["ed-en"], ["ed-pt-BR"], ["ed-fr"]], "backend": "lexical", "locale": ["fr", "pt"], "localeMode": "first", "queries": "languages" },
+    { "name": "editions lexical, localeMode only", "load": [["ed-de"], ["ed-en"], ["ed-pt-BR"], ["ed-pt-PT"], ["ed-fr"]], "backend": "lexical", "locale": "pt-AO", "localeMode": "only", "queries": "languages" },
+    { "name": "editions store, localeMode first", "load": [["ed-de"], ["ed-en"], ["ed-pt-BR"], ["ed-fr"]], "backend": "store-lexical", "locale": ["fr", "pt"], "localeMode": "first", "queries": "languages" },
+    { "name": "editions store, localeMode only", "load": [["ed-de"], ["ed-en"], ["ed-pt-BR"], ["ed-fr"]], "backend": "store-lexical", "locale": "pt", "localeMode": "only", "queries": "languages" },
+    { "name": "edition group lexical, fr", "load": [["course"]], "backend": "lexical", "locale": "fr", "queries": "languages" },
+    { "name": "edition group lexical, locale list", "load": [["course"]], "backend": "lexical", "locale": ["it", "pt-PT", "en"], "queries": "languages" },
+    { "name": "edition group lexical, every edition", "load": [["course"]], "backend": "lexical", "locale": "fr", "editions": "all", "queries": "languages" },
+    { "name": "edition group lexical, fr first", "load": [["course"]], "backend": "lexical", "locale": "fr", "localeMode": "first", "queries": "languages" },
+    { "name": "edition group store, fr", "load": [["course"]], "backend": "store-lexical", "locale": "fr", "queries": "languages" },
+    { "name": "edition group store, de only", "load": [["course"]], "backend": "store-lexical", "locale": "de", "localeMode": "only", "queries": "languages" }
   ]
 }

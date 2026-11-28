@@ -10,6 +10,11 @@
 // the vector. Counts are exact in float32 and double, so both Readers compute
 // the same scores. No model is needed.
 //
+// A package is a path in moca-spec, or { path, members, trustRoot } for a
+// composite: its members are resolved from those folders, and its signatures
+// checked against that trust root, as the conformance corpus does. A scenario
+// may set locale (a tag or a priority list), localeMode and editions.
+//
 // Usage, with moca-spec, moca-reader-typescript and moca-tools (npm ci'd)
 // checked out beside this repository:
 //   node tests/parity/parity.mjs
@@ -57,7 +62,7 @@ try {
       writeFileSync(items, `${readFileSync(items, 'utf8').trim().split('\n').map((l) => { const { text, ...i } = JSON.parse(l); return JSON.stringify(i); }).join('\n')}\n`);
       continue;
     }
-    await buildSidecar({ pkg: join(spec, config.packages[s.package]), out, chunker: s.chunk, zip: !!s.zip, force: true, ...(s.embedder ? { embedder: hashing() } : {}) });
+    await buildSidecar({ pkg: join(spec, packagePath(config.packages[s.package])), out, chunker: s.chunk, zip: !!s.zip, force: true, ...(s.embedder ? { embedder: hashing() } : {}) });
   }
 
   const reference = await runReference();
@@ -66,6 +71,20 @@ try {
   process.exitCode = compare(reference, JSON.parse(py.stdout)) ? 0 : 1;
 } finally {
   rmSync(work, { recursive: true, force: true });
+}
+
+function packagePath(p) {
+  return typeof p === 'string' ? p : p.path;
+}
+
+/** The read options a package entry asks for, with the scenarios' clock (keys expire, attestations §6). */
+function readOptions(p, now) {
+  if (typeof p === 'string') return {};
+  return {
+    clock: () => now,
+    ...(p.members ? { resolveMember: reader.directoryResolver(p.members.map((m) => join(spec, m))) } : {}),
+    ...(p.trustRoot ? { trustRoot: join(spec, p.trustRoot) } : {}),
+  };
 }
 
 async function runReference() {
@@ -77,8 +96,8 @@ async function runReference() {
     const library = new reader.Library({ clock: () => now });
     const codes = [];
     for (const [key, sidecar] of sc.load) {
-      const path = join(spec, config.packages[key]);
-      if (!cache.has(path)) cache.set(path, await reader.readPackage(path));
+      const path = join(spec, packagePath(config.packages[key]));
+      if (!cache.has(path)) cache.set(path, await reader.readPackage(path, readOptions(config.packages[key], now)));
       const result = cache.get(path);
       let bound = {};
       if (sidecar) {
@@ -103,10 +122,17 @@ async function runReference() {
     }
     const queries = [];
     for (const q of config.queries[sc.queries]) {
-      const records = await search.search(q, { limit: config.limit, ...(sc.locale ? { locale: sc.locale } : {}) });
+      const records = await search.search(q, {
+        limit: config.limit,
+        ...(sc.locale ? { locale: sc.locale } : {}),
+        ...(sc.localeMode ? { localeMode: sc.localeMode } : {}),
+        ...(sc.editions ? { editions: sc.editions } : {}),
+      });
       queries.push({ query: q, results: records.map((r) => ({ ref: r.node.ref, locale: r.node.locale ?? null, span: r.span ? [r.span.start, r.span.end] : null, score: r.score, text: sha(r.text) })) });
     }
     codes.push(...(backend.diagnostics ?? []).map((d) => d.code));
+    // The search's own findings (S010, S012, S014 and so on), from its last call.
+    codes.push(...(search.diagnostics ?? []).map((d) => d.code));
     out.push({ name: sc.name, codes: [...new Set(codes)].sort(), queries });
   }
   return out;

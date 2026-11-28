@@ -22,6 +22,7 @@ from moca_reader import (
     Search,
     StoreScope,
     bind_sidecar,
+    directory_resolver,
     diversify,
     package_state,
     read_package,
@@ -55,6 +56,22 @@ class HashingEmbedder:
         return out
 
 
+def package_path(entry: Any) -> str:
+    return entry if isinstance(entry, str) else str(entry["path"])
+
+
+def read_options(entry: Any, spec: str, now: datetime) -> dict[str, Any]:
+    """The read options a package entry asks for, with the scenarios' clock (keys expire, attestations §6)."""
+    if isinstance(entry, str):
+        return {}
+    out: dict[str, Any] = {"clock": lambda: now}
+    if entry.get("members"):
+        out["resolve_member"] = directory_resolver([os.path.join(spec, m) for m in entry["members"]])
+    if entry.get("trustRoot"):
+        out["trust_root"] = os.path.join(spec, entry["trustRoot"])
+    return out
+
+
 def main(scenarios: str, spec: str, work: str) -> None:
     with open(scenarios, encoding="utf-8") as f:
         config = json.load(f)
@@ -65,9 +82,10 @@ def main(scenarios: str, spec: str, work: str) -> None:
         library = Library(clock=lambda: now)
         codes: list[str] = []
         for pair in sc["load"]:
-            path = os.path.join(spec, config["packages"][pair[0]])
+            entry = config["packages"][pair[0]]
+            path = os.path.join(spec, package_path(entry))
             if path not in cache:
-                cache[path] = read_package(path)
+                cache[path] = read_package(path, **read_options(entry, spec, now))
             result = cache[path]
             chunks, index = None, None
             if len(pair) > 1:
@@ -101,7 +119,14 @@ def main(scenarios: str, spec: str, work: str) -> None:
         queries = []
         for q in config["queries"][sc["queries"]]:
             results = []
-            for r in search.search(q, limit=config["limit"], locale=sc.get("locale")):
+            found = search.search(
+                q,
+                limit=config["limit"],
+                locale=sc.get("locale"),
+                locale_mode=sc.get("localeMode"),
+                editions=sc.get("editions"),
+            )
+            for r in found:
                 span = r.get("span")
                 results.append(
                     {
@@ -114,6 +139,8 @@ def main(scenarios: str, spec: str, work: str) -> None:
                 )
             queries.append({"query": q, "results": results})
         codes.extend(d.code for d in getattr(backend, "diagnostics", None) or [])
+        # The search's own findings (S010, S012, S014 and so on), from its last call.
+        codes.extend(d.code for d in search.diagnostics)
         output.append({"name": sc["name"], "codes": sorted(set(codes)), "queries": queries})
     sys.stdout.write(json.dumps(output, ensure_ascii=False))
 
