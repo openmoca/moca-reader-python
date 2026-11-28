@@ -6,6 +6,7 @@
   host allows unlabelled content.
 - When the host supplies an audience set, a record with no label is outside it unless the host sets
   ``allow_unlabelled``.
+- (Found through moca_reader.inherit, as every inherited key is.)
 """
 
 from __future__ import annotations
@@ -13,15 +14,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from .inherit import source_of
+
 
 def audience_of(node: Any, rep: Any) -> tuple[str | None, bool]:
     """(label, invalid) for a representation."""
-    own = rep.frontmatter.get("moca")
-    if isinstance(own, dict) and "audience" in own:
-        source: Any = own
-    else:
-        reps = getattr(node, "representations", None) or []
-        source = reps[0].frontmatter.get("moca") if reps else None
+    # Package spec §5.4: through the same helper as every other inherited key.
+    source = source_of(node, rep, "audience").frontmatter.get("moca")
     if not isinstance(source, dict) or "audience" not in source:
         return None, False
     value = source["audience"]

@@ -19,6 +19,8 @@ from rdflib.plugins.stores.memory import Memory
 from ._js import MAX_NESTING, get, js_sorted, utf16_key
 from .content import ContentNode, Representation
 from .diagnostics import Diagnostics
+from .editions import MOCA_DEFAULT_EDITION, SCHEMA_WORK_EXAMPLE, Slot, read_slots
+from .inherit import source_of
 
 STRUCTURE_FILE = "structure.ttl"
 
@@ -123,8 +125,30 @@ PREDICATES: dict[str, tuple[str, bool]] = {
     f"{DCT}replaces": ("replaces", False),
     f"{DCT}isReplacedBy": ("replaces", True),
     f"{OWL}deprecated": ("deprecated", False),
+    # Package spec §7.4: edition groups.
+    SCHEMA_WORK_EXAMPLE: ("workExample", False),
+    MOCA_DEFAULT_EDITION: ("defaultEdition", False),
 }
-RELATIONS = ("broader", "related", "hasPart", "requires", "replaces")
+_MOCA_NS = "https://w3id.org/moca/ns#"
+_SCHEMA_ORG = re.compile(r"^https?://(www\.)?schema\.org/([^\n\r\u2028\u2029]*)\Z")
+
+
+def _near_miss(iri: str) -> str | None:
+    """Package spec §7.4: why a predicate is a near miss of the edition-group terms, or None when it is not one."""
+    m = _SCHEMA_ORG.match(iri)
+    if m and iri != f"https://schema.org/{m[2]}" and f"https://schema.org/{m[2]}" in PREDICATES:
+        return f"<{iri}> is read only as <https://schema.org/{m[2]}>; the statement is ignored"
+    if iri.startswith(_MOCA_NS):
+        return f"<{iri}> is not a term of the moca: vocabulary; the statement is ignored"
+    if iri.lower() == MOCA_DEFAULT_EDITION.lower() or iri.lower().startswith("http://w3id.org/moca/ns#"):
+        return (
+            f"<{iri}> is not a term of the moca: vocabulary; did you mean <{MOCA_DEFAULT_EDITION}>? "
+            "The statement is ignored"
+        )
+    return None
+
+
+RELATIONS = ("broader", "related", "hasPart", "requires", "replaces", "workExample", "defaultEdition")
 LAYERS = ("package", "application", "organisation")
 
 Fact = dict[str, Any]
@@ -296,6 +320,11 @@ def parse_structure(
             continue
         known = PREDICATES.get(predicate)
         if not known:
+            # Package spec §7.4, "Problems": only https://schema.org/ is read; a near miss, or a term the moca:
+            # vocabulary does not define, is reported, never ignored silently.
+            near = _near_miss(predicate)
+            if near:
+                diagnostics.add("O006_EDITION_GROUP_INVALID", near, file)
             continue
         kind, flip = known
         if kind in ("label", "altLabel", "definition"):
@@ -474,6 +503,8 @@ class PackageStructure:
     ok: bool
     facts: list[Fact]
     graph: StructureGraph | None
+    # Package spec §7.4: the composite's own edition groups, ordered by IRI.
+    slots: list[Slot] = field(default_factory=list)
 
 
 def read_structure(
@@ -482,6 +513,8 @@ def read_structure(
     diagnostics: Diagnostics,
     limits: dict[str, int],
     origin: str | None,
+    member_ids: list[str] | None = None,
+    own_id: str | None = None,
 ) -> PackageStructure:
     """Parses structure.ttl, checks node bindings, and sets each representation's concepts."""
     ttl = data.get(STRUCTURE_FILE)
@@ -539,6 +572,25 @@ def read_structure(
             concepts.append(iri)
         if concepts:
             rep.concepts = list(dict.fromkeys(concepts))
+    # Package spec §5.4: a translation that writes no moca.concepts is bound as its default file is.
+    for node in nodes:
+        for r in node.representations:
+            source = source_of(node, r, "concepts")
+            if source is not r and source.concepts:
+                r.concepts = list(source.concepts)
 
+    # Package spec §7.4: the composite's own edition groups.
+    slots = read_slots(graph, member_ids or [], diagnostics, STRUCTURE_FILE, own_id)
+    # Package spec §7.4, "Problems": an ignored statement binds nothing, in this package's structure or the merged one.
+    by_slot = {sl["iri"]: sl for sl in slots}
+
+    def kept(f: Fact) -> bool:
+        if f["kind"] == "workExample":
+            return f["s"] in by_slot and f["o"] in by_slot[f["s"]]["editions"]
+        if f["kind"] == "defaultEdition":
+            return f["s"] in by_slot and by_slot[f["s"]].get("default") == f["o"]
+        return True
+
+    read = facts if all(kept(f) for f in facts) else [f for f in facts if kept(f)]
     ok = not any(d.code.startswith("O") for d in diagnostics.items[before:])
-    return PackageStructure(True, ok, facts, graph)
+    return PackageStructure(True, ok, read, graph if read is facts else StructureGraph(read), slots)

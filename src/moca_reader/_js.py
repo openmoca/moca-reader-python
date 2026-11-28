@@ -57,22 +57,24 @@ def parse_date(value: Any) -> datetime | None:
 
 
 def effective_window(
-    package_from: Any, package_until: Any, node_from: Any, node_until: Any
+    package_from: Any, package_until: Any, node_from: Any, node_until: Any, closed: bool = False
 ) -> tuple[Any, Any, datetime | None, datetime | None]:
     """The node's validity window (package spec §4.4): the intersection of the package's window and its own.
 
-    A bound that does not parse, or a window whose end is not after its start, is ignored. Returns the bounds as
-    written (or None) and as instants (or None).
+    A bound that does not parse, or a window whose end is not after its start, is ignored. With ``closed`` (package
+    spec §5.4: a translation whose window mixes its own bound with one it inherits), a node window whose end is not
+    after its start is kept, so the node is never in force. Returns the bounds as written (or None) and as instants
+    (or None).
     """
 
-    def window(start: Any, end: Any) -> tuple[datetime | None, datetime | None]:
+    def window(start: Any, end: Any, keep: bool) -> tuple[datetime | None, datetime | None]:
         f, u = parse_date(start), parse_date(end)
-        if f is not None and u is not None and u <= f:
+        if not keep and f is not None and u is not None and u <= f:
             return None, None
         return f, u
 
-    pf, pu = window(package_from, package_until)
-    nf, nu = window(node_from, node_until)
+    pf, pu = window(package_from, package_until, False)
+    nf, nu = window(node_from, node_until, closed)
     from_pick = (node_from, nf) if nf is not None and (pf is None or nf >= pf) else (package_from, pf)
     until_pick = (node_until, nu) if nu is not None and (pu is None or nu <= pu) else (package_until, pu)
     return (

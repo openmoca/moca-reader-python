@@ -1,6 +1,8 @@
 """Lexical (BM25) backend over the packages in a library: each package's sidecar chunks when it was added with them,
 otherwise its nodes. With a locale, the representation package spec §5 selects for it; without one, every
-representation, so content in any language can be found, and the best-scoring one for each node is returned."""
+representation, so content in any language can be found, and the best-scoring one for each node is returned. When the
+Reader chooses the language itself in the gate (``everyRepresentation``, contract §9.5), every representation that
+passes the filters is returned, since the best-scoring one may be a file the gate removes."""
 
 from __future__ import annotations
 
@@ -100,8 +102,9 @@ class LexicalBackend:
             item, node, rep = hit["item"]
             if not passes(item, node, rep):
                 continue
-            if "span" not in item:
-                # Node ids repeat across versions of a package, so key on the digest too.
+            if "span" not in item and filters.get("everyRepresentation") is not True:
+                # One representation per node, unless the Reader asked for every one (contract §9.5). Node ids
+                # repeat across versions of a package, so key on the digest too.
                 key = f"{item['digest']} {item['node']}"
                 if key in seen:
                     continue

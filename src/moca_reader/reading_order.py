@@ -56,8 +56,11 @@ def resolve_reading_order(graph: StructureGraph | None, iri: str) -> ReadingOrde
             if n in positions:
                 continue
             positions[n] = i
+            # Package spec §7.4: an edition takes its slot's place, as a part does.
             stack.extend(
-                e["iri"] for e in [*graph.in_("broader", n), *graph.out("hasPart", n)] if e["iri"] not in positions
+                e["iri"]
+                for e in [*graph.in_("broader", n), *graph.out("hasPart", n), *graph.out("workExample", n)]
+                if e["iri"] not in positions
             )
     return ReadingOrder(iri, tuple(collection["members"]), positions)
 

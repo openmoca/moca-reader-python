@@ -8,8 +8,11 @@ import re
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
-from ._js import timestamp
+from ._js import get, timestamp
+from .availability import file_summary
 from .composition import composition_of
+from .inherit import inherited
+from .locale import representation_tag
 from .relations import relation_index_of
 from .reviews import review_status_of
 
@@ -30,8 +33,8 @@ def package_state(result: PackageResult) -> dict[str, Any]:
     contests: dict[str, list[Any]] = {}
     for node in result.nodes:
         for rep in node.representations:
-            moca = rep.frontmatter.get("moca")
-            listed = moca.get("contested_by") if isinstance(moca, dict) else None
+            # Package spec §5.4: a translation's contests are its default file's unless it writes its own.
+            listed = inherited(node, rep, "contested_by")
             if isinstance(listed, list) and listed:
                 contests[rep.file] = list(listed)
     reviews = {
@@ -52,6 +55,20 @@ def package_state(result: PackageResult) -> dict[str, Any]:
     state: dict[str, Any] = {"digest": result.digest, "id": manifest.get("id"), "version": manifest.get("version")}
     if isinstance(manifest.get("language"), str):
         state["language"] = manifest["language"]
+    # Package spec §4.4 and §7.4: the package's own window, so a store search knows whether a composite folds.
+    if isinstance(manifest.get("validFrom"), str):
+        state["validFrom"] = manifest["validFrom"]
+    if isinstance(manifest.get("validUntil"), str):
+        state["validUntil"] = manifest["validUntil"]
+    # Package spec §7.4: what its files can return, so a store search chooses only among editions it can return.
+    state["files"] = file_summary(result)
+    # Contract §9.4: the files of each node with more than one, so a store search chooses one per node as a library
+    # does.
+    state["representations"] = _representations_of(result)
+    # Package spec §5.3: the nodes whose default file gives its own language, so a stored record's file is known.
+    languages = _node_languages(result)
+    if languages:
+        state["nodeLanguages"] = languages
     state.update(
         {
             "relations": manifest.get("relations") if isinstance(manifest.get("relations"), list) else [],
@@ -80,9 +97,85 @@ def package_state(result: PackageResult) -> dict[str, Any]:
     return state
 
 
+def _representations_of(result: PackageResult) -> dict[str, list[dict[str, Any]]]:
+    """Contract §9.4: path -> the node's representations, the default first, for each node with more than one.
+
+    Each is ``{tag, default}``, ``tag`` absent when the file has none, with what steps 5.2 and 5.3 of the gate read:
+    ``status``, ``validFrom`` and ``validUntil`` (the window the file ends up with) and ``audience`` (or
+    ``audienceInvalid``), as its citation record carries them.
+    """
+    from .citation import citation_for
+
+    out: dict[str, list[dict[str, Any]]] = {}
+    for node in result.nodes:
+        if len(node.representations) < 2:
+            continue
+        listed: list[dict[str, Any]] = []
+        for rep in node.representations:
+            record = citation_for(result, node, rep)
+            trust = record["trust"]
+            entry: dict[str, Any] = {}
+            tag = representation_tag(node, rep)
+            if tag:
+                entry["tag"] = tag
+            if rep.locale is None:
+                entry["default"] = True
+            entry["status"] = trust["status"]
+            if trust.get("validFrom"):
+                entry["validFrom"] = trust["validFrom"]
+            if trust.get("validUntil"):
+                entry["validUntil"] = trust["validUntil"]
+            if "audience" in record:
+                entry["audience"] = record["audience"]
+            if record.get("audienceInvalid"):
+                entry["audienceInvalid"] = True
+            listed.append(entry)
+        out[node.path] = listed
+    return out
+
+
+def _node_languages(result: PackageResult) -> dict[str, str] | None:
+    """Package spec §5.3: path -> language for each node whose default file sets moca.language; None for none."""
+    language = get(result.manifest, "language")
+    out = {n.path: n.language for n in result.nodes if isinstance(n.language, str) and n.language != language}
+    return out or None
+
+
+class StoredRepresentation:
+    """A file a state lists for a node (contract §9.4), as the lookup sees it."""
+
+    def __init__(self, entry: dict[str, Any]) -> None:
+        self.entry = entry
+        tag = entry.get("tag")
+        self.locale: str | None = None if entry.get("default") is True else tag if isinstance(tag, str) else None
+
+
+class StoredNode:
+    """A node as the lookup sees it, from a state's list of its representations (contract §9.4)."""
+
+    def __init__(self, language: str | None, representations: list[StoredRepresentation]) -> None:
+        self.language = language
+        self.representations = representations
+
+
+def stored_node(state: Any, path: Any) -> StoredNode | None:
+    """A node from a state's list of its representations; None when the state lists none for the path (one
+    representation, or a state from before 0.8.0)."""
+    files = state.get("representations") if isinstance(state, dict) else None
+    if not isinstance(files, dict) or not isinstance(path, str) or not isinstance(files.get(path), list):
+        return None
+    listed = [f for f in files[path] if isinstance(f, dict)]
+    language = next((f.get("tag") for f in listed if f.get("default") is True), None)
+    return StoredNode(language if isinstance(language, str) else None, [StoredRepresentation(f) for f in listed])
+
+
 def _file_of(record: dict[str, Any], state: dict[str, Any]) -> str:
+    """The node file a record cites, from its path and locale: the default file when the locale is its node's
+    language."""
     path, locale = record["node"]["path"], record["node"].get("locale")
-    if not locale or locale == state.get("language"):
+    languages = state.get("nodeLanguages")
+    own = languages[path] if isinstance(languages, dict) and path in languages else state.get("language")
+    if not locale or locale == own:
         return f"content/{path}"
     stem = re.sub(r"(?ai)\.md\Z", "", path)
     return f"content/{stem}.{locale}.md"

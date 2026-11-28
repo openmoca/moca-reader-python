@@ -218,7 +218,7 @@ class Library:
             self.allow_unsigned_relations,
         )
 
-    def citations(self, locale: str | None = None, include_text: bool = False) -> list[CitationRecord]:
+    def citations(self, locale: str | list[str] | None = None, include_text: bool = False) -> list[CitationRecord]:
         """Citation records for every node: one per node, in the requested locale."""
         index = self.relation_index()
         now = self.clock()
@@ -229,7 +229,9 @@ class Library:
                 out.append(citation_for(p.result, node, rep, now, index, rep.body if include_text else None))
         return out
 
-    def get(self, node_ref: str, locale: str | None = None, include_text: bool = True) -> CitationRecord | None:
+    def get(
+        self, node_ref: str, locale: str | list[str] | None = None, include_text: bool = True
+    ) -> CitationRecord | None:
         """A node by its id (``<package id>#<path>``) or versioned reference (``<package id>@<version>#<path>``).
 
         An id matches the first loaded version.
@@ -256,7 +258,9 @@ class Library:
         *,
         limit: int = 5,
         include_all: bool = False,
-        locale: str | None = None,
+        locale: str | list[str] | None = None,
+        locale_mode: str | None = None,
+        editions: str | None = None,
         concepts: list[str] | None = None,
         scope: str | None = None,
         up_to: str | None = None,
@@ -285,6 +289,8 @@ class Library:
             limit=limit,
             include_all=include_all,
             locale=locale,
+            locale_mode=locale_mode,
+            editions=editions,
             concepts=concepts,
             scope=scope,
             up_to=up_to,

@@ -20,6 +20,7 @@ from .evidence_text import (
     webvtt,
 )
 from .frontmatter import split_frontmatter
+from .inherit import inherited
 from .manifest import checked_credit
 from .schemas import validate_against
 from .unicode import normalize
@@ -179,12 +180,17 @@ class Representation:
     media: list[MediaDescription] = field(default_factory=list)
     # Package spec §4.13: the node's own credits, when they match the node schema.
     contributors: list[dict[str, Any]] | None = None
+    # Package spec §5.7: the timed text tracks that stand, in order.
+    tracks: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
 class ContentNode:
     path: str  # relative to content/: the default-language file name
     representations: list[Representation]
+    # Package spec §5.4: the default representation's language (the manifest's `language`, or the default file's
+    # own moca.language).
+    language: str | None = None
 
 
 def read_content(
@@ -252,9 +258,9 @@ def read_content(
             else None
         )
         _check_evidence(file, fm, diagnostics)
-        _check_window(file, fm, diagnostics)
         _check_paths(file, fm, split.body, files, diagnostics)
         media = _media_descriptions(file, fm, files, diagnostics)
+        tracks = _track_list(file, fm, media, files, diagnostics)
         checks = _verify_evidence(file, fm, files, data, diagnostics, limits, source_text, budget, media)
 
         rep = Representation(
@@ -267,8 +273,13 @@ def read_content(
             checks,
             media=media,
             contributors=contributors,
+            tracks=tracks,
         )
-        by_key.setdefault(key, ContentNode(key, [])).representations.append(rep)
+        # Package spec §5.4: the default representation's tag in the lookup is the manifest's language.
+        language = manifest.get("language")
+        if key not in by_key:
+            by_key[key] = ContentNode(key, [], language if isinstance(language, str) and language != "" else None)
+        by_key[key].representations.append(rep)
 
     nodes: list[ContentNode] = []
     for node in sorted(by_key.values(), key=lambda n: utf16_key(n.path)):
@@ -279,8 +290,61 @@ def read_content(
                 f"locale variant has no default-language file {CONTENT_DIR}/{node.path}",
                 node.representations[0].file,
             )
+        # Package spec §5.3 and §5.4: a default file's moca.language is its node's language; in a translation it is
+        # ignored. A tag that does not parse already has its C005 from the node schema.
+        for r in node.representations:
+            moca = r.frontmatter.get("moca")
+            if not isinstance(moca, dict) or "language" not in moca:
+                continue
+            own = moca["language"]
+            if r.locale is not None:
+                diagnostics.add(
+                    "C005_FIELD_INVALID",
+                    f"moca.language is ignored in a translation ({r.file}): its file name says its language",
+                    r.file,
+                )
+            elif isinstance(own, str) and _LANGUAGE_TAG.match(own):
+                node.language = own
+        # Package spec §5.4: a translation whose tag is its node's own language would be a second file for one tag;
+        # it is reported and ignored, so the default file answers for that language.
+        if node.language is not None:
+            lower = node.language.lower()
+            kept: list[Representation] = []
+            for r in node.representations:
+                if r.locale is not None and r.locale.lower() == lower:
+                    diagnostics.add(
+                        "C012_TRANSLATION_SAME_TAG",
+                        f"{r.file} is tagged {r.locale}, the language of its node's default file; it is ignored",
+                        r.file,
+                    )
+                    continue
+                kept.append(r)
+            node.representations = kept
+        # Package spec §5.4: C010 applies to the window each representation ends up with, on its own file.
+        for r in node.representations:
+            _check_window(r.file, inherited(node, r, "valid_from"), inherited(node, r, "valid_until"), diagnostics)
         nodes.append(node)
     return nodes
+
+
+def locale_coverage(manifest: Any, nodes: list[ContentNode]) -> dict[str, dict[str, int]] | None:
+    """Reader interface §4: for each language the nodes come in (each default file's language, and each tag in
+    ``locales``), how many nodes have a representation in it, and of how many. None with no node or no language."""
+    if not nodes:
+        return None
+    counts: dict[str, set[str]] = {}
+    declared = manifest.get("locales") if isinstance(manifest, dict) else None
+    for tag in declared if isinstance(declared, list) else []:
+        if isinstance(tag, str):
+            counts.setdefault(tag, set())
+    for node in nodes:
+        tags = {r.locale if r.locale is not None else node.language for r in node.representations}
+        for t in tags:
+            if isinstance(t, str):
+                counts.setdefault(t, set()).add(node.path)
+    if not counts:
+        return None
+    return {tag: {"nodes": len(counts[tag]), "of": len(nodes)} for tag in sorted(counts, key=utf16_key)}
 
 
 def _repeated_source_id(fm: dict[str, Any]) -> str | None:
@@ -382,6 +446,10 @@ _MEDIA_TYPE = re.compile(
     r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}(?:[ \t]*;[^\n\r]*)?\Z"
 )
 _SHA256 = re.compile(r"^sha256:[a-f0-9]{64}\Z")
+# Package spec §5.7, tracks: HTML's track kinds, and the BCP 47 shape the manifest's tags have.
+_TRACK_KINDS = frozenset({"subtitles", "captions", "descriptions", "chapters"})
+_TRACK_KEYS = frozenset({"media", "source", "language", "kind", "label"})
+_LANGUAGE_TAG = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8})*\Z")
 
 
 def _number(value: Any) -> bool:
@@ -430,6 +498,101 @@ def _local_evidence_path(file: str, resource: Any, files: dict[str, str]) -> str
     if escapes or not path or path not in files or not path.startswith(_EVIDENCE_DIRS):
         return None
     return path
+
+
+def _local_webvtt(file: str, resource: Any, files: dict[str, str]) -> str | None:
+    """The package path of a source's resource when it is a WebVTT file under sources/ or media/, or None."""
+    path = _local_evidence_path(file, resource, files)
+    return path if path and source_kind(path) == "webvtt" else None
+
+
+def _js_length(text: str) -> int:
+    """``text.length`` in JavaScript: UTF-16 code units."""
+    return len(text.encode("utf-16-le", "surrogatepass")) // 2
+
+
+def _well_formed_track(t: Any) -> bool:
+    if not isinstance(t, dict) or any(k not in _TRACK_KEYS for k in t):
+        return False
+    if not isinstance(t.get("media"), str) or t["media"] == "":
+        return False
+    if not isinstance(t.get("source"), str) or t["source"] == "":
+        return False
+    if not isinstance(t.get("language"), str) or not _LANGUAGE_TAG.match(t["language"]):
+        return False
+    if "kind" in t and not (isinstance(t["kind"], str) and t["kind"] in _TRACK_KINDS):
+        return False
+    label = t.get("label")
+    return "label" not in t or (isinstance(label, str) and label != "" and _js_length(label) <= 200)
+
+
+def _track_list(
+    file: str, fm: dict[str, Any], media: list[MediaDescription], files: dict[str, str], diagnostics: Diagnostics
+) -> list[dict[str, Any]]:
+    """Package spec §5.7, tracks: the node's timed text tracks that stand, in order.
+
+    ``moca.tracks`` sits beside ``moca.media``, so a Reader that does not know it keeps the media. Each entry is
+    checked on its own: one that is not { media, source, language, kind?, label? }, names no media description that
+    stands, names an unknown source (C006), a source that is not a WebVTT file under sources/ or media/, or repeats a
+    media and source pair, is dropped (C005).
+    """
+    listed = get(fm.get("moca"), "tracks")
+    if not isinstance(listed, list):
+        return []
+    sources = sources_by_id(fm)
+    described = {d.source for d in media}
+    seen: set[tuple[str, str]] = set()
+    out: list[dict[str, Any]] = []
+    for t in listed:
+        if not _well_formed_track(t):
+            diagnostics.add(
+                "C005_FIELD_INVALID",
+                "a track is not { media, source, language, kind?, label? } with a BCP 47 tag and an HTML track kind; "
+                "it is dropped",
+                file,
+            )
+            continue
+        if t["media"] not in described:
+            diagnostics.add(
+                "C005_FIELD_INVALID",
+                f'track "{t["source"]}" names media "{t["media"]}", which no media description that stands '
+                "describes; it is dropped",
+                file,
+            )
+            continue
+        if t["source"] not in sources:
+            diagnostics.add(
+                "C006_EVIDENCE_SOURCE_UNKNOWN",
+                f'track "{t["source"]}" names a source that sources[] does not declare; it is dropped',
+                file,
+            )
+            continue
+        key = (t["media"], t["source"])
+        if key in seen:
+            diagnostics.add(
+                "C005_FIELD_INVALID",
+                f'track "{t["source"]}" is listed twice for media "{t["media"]}"; the later one is dropped',
+                file,
+            )
+            continue
+        if not _local_webvtt(file, get(sources.get(t["source"]), "resource"), files):
+            diagnostics.add(
+                "C005_FIELD_INVALID",
+                f'track "{t["source"]}" is not a WebVTT file under sources/ or media/; it is dropped',
+                file,
+            )
+            continue
+        seen.add(key)
+        track: dict[str, Any] = {
+            "media": t["media"],
+            "source": t["source"],
+            "language": t["language"],
+            "kind": t.get("kind", "subtitles"),
+        }
+        if "label" in t:
+            track["label"] = t["label"]
+        out.append(track)
+    return out
 
 
 def _media_descriptions(
@@ -613,11 +776,10 @@ def _verify_evidence(
     return checks
 
 
-def _check_window(file: str, fm: dict[str, Any], diagnostics: Diagnostics) -> None:
+def _check_window(file: str, valid_from: Any, valid_until: Any, diagnostics: Diagnostics) -> None:
     from ._js import parse_date
 
-    moca = fm.get("moca")
-    start, until = parse_date(get(moca, "valid_from")), parse_date(get(moca, "valid_until"))
+    start, until = parse_date(valid_from), parse_date(valid_until)
     if start is not None and until is not None and until <= start:
         diagnostics.add("C010_VALIDITY_WINDOW_INVALID", "moca.valid_until must be later than moca.valid_from", file)
 

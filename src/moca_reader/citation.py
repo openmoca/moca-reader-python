@@ -7,13 +7,16 @@ from __future__ import annotations
 
 import copy
 import math
+from collections.abc import Callable
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, overload
 
-from ._js import effective_window, get, js_string, timestamp, truthy
+from ._js import effective_window, get, js_string, timestamp, truthy, utf16_key
 from .audience import audience_of
 from .content import ContentNode, Representation, sources_by_id
 from .digest import utf8
+from .inherit import inherited, source_of
+from .locale import locale_list, lookup, representation_tag
 from .reviews import review_status_of
 from .terms import UNSET, rights_of
 
@@ -30,27 +33,40 @@ def passes_default_policy(record: CitationRecord) -> bool:
     return bool(trust.get("inForce")) and not trust.get("superseded") and trust.get("status") != "deprecated"
 
 
-def pick_representation(node: ContentNode, locale: str | None) -> Representation:
-    """The representation package spec §5 selects for a locale: exact, then a parent, then a child, then the default."""
-    if not locale:
-        return node.representations[0]
-    want = locale.lower()
-    reps = node.representations
-    # Package spec §5.4: exact; then the longest tag the request starts with (RFC 4647 Lookup); then the lowest
-    # tag, in code-point order, that starts with the request.
-    tagged = [r for r in reps if r.locale]
-    parents = sorted(
-        (r for r in tagged if want.startswith(f"{(r.locale or '').lower()}-")), key=lambda r: -len(r.locale or "")
-    )
-    children = sorted(
-        (r for r in tagged if (r.locale or "").lower().startswith(f"{want}-")), key=lambda r: r.locale or ""
-    )
-    return (
-        next((r for r in tagged if (r.locale or "").lower() == want), None)
-        or (parents[0] if parents else None)
-        or (children[0] if children else None)
-        or reps[0]
-    )
+@overload
+def pick_representation(node: ContentNode, locale: Any) -> Representation: ...
+
+
+@overload
+def pick_representation(node: Any, locale: Any, eligible: Callable[[Any], bool]) -> Any: ...
+
+
+def pick_representation(node: Any, locale: Any, eligible: Callable[[Any], bool] | None = None) -> Any:
+    """Package spec §5.4: the representation of a node chosen for a locale (a tag or a priority list).
+
+    Each representation is tagged (the default one with the node's language), and the default is the fallback; when
+    the default is not a candidate, the candidate with the lowest tag is (contract §9.2 step 5.4). With ``eligible``,
+    only the representations it keeps are candidates, and None is returned when it keeps none.
+    """
+    reps = [r for r in node.representations if eligible(r)] if eligible is not None else list(node.representations)
+    fallback = next((r for r in reps if r.locale is None), None)
+    if fallback is None:
+        fallback = _lowest_tag(node, reps)
+    if not locale_list(locale):
+        return fallback
+    found = lookup([(representation_tag(node, r), r) for r in reps], locale)
+    return found if found is not None else fallback
+
+
+def _lowest_tag(node: Any, reps: list[Any]) -> Any:
+    """The representation with the lowest tag, compared lower-cased by code unit; None for none."""
+    best: Any = None
+    best_tag = b""
+    for rep in reps:
+        tag = utf16_key((representation_tag(node, rep) or "").lower())
+        if best is None or tag < best_tag:
+            best, best_tag = rep, tag
+    return best
 
 
 def _declared(value: Any) -> dict[str, str]:
@@ -98,13 +114,25 @@ def citation_for(
     key = f"{js_string(manifest.get('id'))}@{js_string(manifest.get('version'))}"
     # Package spec §4.4: the node's window is the intersection of the package's and its own. A bound that does not
     # parse, or a window whose end is not after its start, is ignored: it never takes a node out of force.
+    # Package spec §5.4: a translation takes the bounds and status it does not write from its default file. A window
+    # made of one bound of its own and one inherited fails closed when it is empty, so an inherited end that has
+    # passed retires the translation whatever its own start.
+    mixed = (source_of(node, rep, "valid_from") is rep) != (source_of(node, rep, "valid_until") is rep)
     valid_from, valid_until, from_at, until_at = effective_window(
-        manifest.get("validFrom"), manifest.get("validUntil"), moca.get("valid_from"), moca.get("valid_until")
+        manifest.get("validFrom"),
+        manifest.get("validUntil"),
+        inherited(node, rep, "valid_from"),
+        inherited(node, rep, "valid_until"),
+        closed=mixed,
     )
+    status = inherited(node, rep, "status")
     t = (now or datetime.now(UTC)).timestamp() * 1000
     superseded_by = list(index[0].get(key, [])) if index else []
+    # Package spec §5.4: a translation takes stale_after and moca.contested_by from its default file unless it
+    # writes them.
+    contests = inherited(node, rep, "contested_by")
     contested_by = [
-        *(moca["contested_by"] if isinstance(moca.get("contested_by"), list) else []),
+        *(contests if isinstance(contests, list) else []),
         *(index[1].get(key, []) if index else []),
     ]
     sources: dict[Any, Any] = sources_by_id(fm)
@@ -134,10 +162,10 @@ def citation_for(
         "ref": f"{key}#{node.path}",
         "path": node.path,
     }
-    if rep.locale:
-        node_part["locale"] = rep.locale
-    elif truthy(manifest.get("language")):
-        node_part["locale"] = manifest["language"]
+    # Package spec §5.4: a translation's own tag, or the node's language for the default file.
+    tag = representation_tag(node, rep)
+    if truthy(tag):
+        node_part["locale"] = tag
     node_part["type"] = fm.get("type")
     if isinstance(fm.get("title"), str):
         node_part["title"] = fm["title"]
@@ -169,12 +197,15 @@ def citation_for(
     # Package spec §5.7: the valid media descriptions, in order.
     if rep.media:
         node_part["media"] = [d.to_json() for d in rep.media]
+    # Package spec §5.7: the timed text tracks that stand.
+    if rep.tracks:
+        node_part["tracks"] = [dict(t) for t in rep.tracks]
 
     verified = fm.get("verified")
     verified_list = verified if isinstance(verified, list) else [verified] if truthy(verified) else []
     generated = fm.get("generated")
     trust: dict[str, Any] = {
-        "status": fm["status"] if fm.get("status") in ("draft", "stable", "deprecated") else "stable",
+        "status": status if status in ("draft", "stable", "deprecated") else "stable",
         # An entry with no actor (`by`) is dropped rather than reported as "undefined".
         "generated": _generated(generated) if _has_actor(generated) else None,
         "declaredVerified": [_declared(v) for v in verified_list if _has_actor(v)],
@@ -184,7 +215,7 @@ def citation_for(
         ],
         "reviewStatus": review_status_of(result.reviews_by_file.get(rep.file), bool(result.signers)),
     }
-    stale_after = _date_or_none(fm.get("stale_after"))
+    stale_after = _date_or_none(inherited(node, rep, "stale_after"))
     if truthy(stale_after):
         trust["staleAfter"] = js_string(stale_after)
     if truthy(valid_from):

@@ -28,7 +28,7 @@ from .attestations import (
     scope_covers,
     verify_signature,
 )
-from .content import ContentNode, read_content
+from .content import ContentNode, locale_coverage, read_content
 from .diagnostics import Diagnostic, Diagnostics
 from .digest import ATTESTATIONS_DIR, MANIFEST, compute_digest, package_files
 from .envelope import (
@@ -103,6 +103,8 @@ class PackageResult:
     publisher: dict[str, Any] | None = None
     url: str | None = None
     contributors: list[dict[str, Any]] | None = None
+    # Reader interface §4: for each language the nodes come in, {"nodes", "of"}; None with no node or no language.
+    locale_coverage: dict[str, dict[str, int]] | None = None
     # Package spec §4.9: as declared when the manifest passes its schema. Advice only; never fetched or opened.
     apps: list[str] | None = None
     # Package spec §4.10: the ordered collection the package is read in, when it resolves.
@@ -145,7 +147,7 @@ class _Options:
     decryptor: Decryptor | None = None
 
 
-MOCA_VERSION = "0.7"
+MOCA_VERSION = "0.8"
 """The specification version this Reader implements, ``major.minor`` (package spec §14)."""
 
 
@@ -346,7 +348,20 @@ def _read(
         options.limits,
         budget.evidence,
     )
-    result.structure = read_structure(data, result.nodes, diagnostics, options.limits, result.digest)
+    # Reader interface §4: how far the nodes come in each language.
+    result.locale_coverage = locale_coverage(manifest, result.nodes)
+    listed = get(manifest, "members")
+    member_ids = [get(m, "id") for m in listed] if isinstance(listed, list) else []
+    own_id = get(manifest, "id")
+    result.structure = read_structure(
+        data,
+        result.nodes,
+        diagnostics,
+        options.limits,
+        result.digest,
+        [i for i in member_ids if isinstance(i, str)],
+        own_id if isinstance(own_id, str) else None,
+    )
     # Package spec §4.10: readingOrder resolves against the package's own structure.ttl only.
     reading_order = get(manifest, "readingOrder")
     if isinstance(reading_order, str) and not diagnostics.has("M002_MANIFEST_SCHEMA"):
@@ -378,6 +393,7 @@ def _read(
             MANIFEST,
         )
     _check_relation_authority(result, diagnostics)
+    _check_edition_authority(result, diagnostics)
     # Contract §15.1-15.2: the terms as written, their problems, and who stated them.
     if terms_problems is not None:
         result.terms = {
@@ -533,7 +549,17 @@ def _read_attestations(
                 )
             elif sig.signer is not None:
                 result.signers.append(sig.signer)
-                result.relation_scopes.extend(sig.ids)
+                for scope in sig.ids:
+                    result.relation_scopes.append(scope)
+                    # Attestations §6: an entry that names no host or path lets the signer speak for every package
+                    # under a scheme.
+                    if isinstance(scope, str) and _WIDE_SCOPE.match(scope):
+                        diagnostics.add(
+                            "A011_SIGNER_SCOPE_WIDE",
+                            f'{sig.signer}\'s ids entry "{scope}" names no host or path, so it covers every package '
+                            "under that scheme",
+                            file,
+                        )
             continue
 
         review = check_review_statement(parsed.statement, get(manifest, "id"), result.file_digests)
@@ -588,6 +614,24 @@ def _read_attestations(
             if prev is None or _instant(e.reviewed_at) >= _instant(prev.reviewed_at):
                 latest[e.signer] = e
         result.reviews_by_file[path] = list(latest.values())
+
+
+_WIDE_SCOPE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:(//)?\Z")
+
+
+def _check_edition_authority(result: PackageResult, diagnostics: Diagnostics) -> None:
+    """Package spec §7.4, "Authority": a slot hides an edition's records only when a signer of the composite covers
+    the edition's id. An edition it does not cover is reported (O007, info): the slot groups it for display and hides
+    none of its records, unless the host allows unsigned relations."""
+    for slot in result.structure.slots if result.structure is not None else []:
+        for eid in slot["editions"]:
+            if not scope_covers(result.relation_scopes, eid):
+                diagnostics.add(
+                    "O007_EDITION_NOT_COVERED",
+                    f"{slot['iri']} lists the edition {eid}, which no signer of this package covers, so the slot "
+                    "groups it and hides none of its records",
+                    "structure.ttl",
+                )
 
 
 def _check_relation_authority(result: PackageResult, diagnostics: Diagnostics) -> None:

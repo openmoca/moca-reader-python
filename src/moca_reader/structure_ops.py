@@ -3,17 +3,21 @@ host's overlays. They are facts, so every Reader answers them identically; each 
 
 from __future__ import annotations
 
+from functools import cmp_to_key
 from typing import TYPE_CHECKING, Any
 
-from ._js import js_sorted, utf16_key
+from ._js import js_sorted, js_string, utf16_key
+from .availability import file_summary, package_in_force, summary_passes
 from .citation import CitationRecord, citation_for, passes_default_policy, pick_representation
 from .composition import CompositionIndex, composition_of
+from .editions import choose_edition, compare_semver
 from .structure import Fact, StructureGraph, preferred
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
     from .library import Library, LoadedPackage
+    from .reader import PackageResult
 
 
 class StructureIndex:
@@ -131,13 +135,109 @@ class StructureIndex:
             return None
         return [self._item(m, c) for m in c["members"]]
 
+    def _slot(self, iri: str) -> dict[str, Any] | None:
+        """Package spec §7.4, "Display": the composite that answers for the slot ``iri``, with its editions. Only a
+        composite whose ``id`` the IRI starts with declares it; of several loaded versions, the one in force and not
+        superseded, then the highest version, then the lowest digest."""
+        index = self.library.relation_index()
+        now = self.library.clock()
+
+        def live(r: PackageResult) -> bool:
+            key = f"{js_string(r.manifest.get('id'))}@{js_string(r.manifest.get('version'))}"
+            return package_in_force(r.manifest.get("validFrom"), r.manifest.get("validUntil"), now) and not index[
+                0
+            ].get(key)
+
+        declaring = [
+            p.result
+            for p in self.packages
+            if p.result.structure is not None and any(sl["iri"] == iri for sl in p.result.structure.slots)
+        ]
+        if not declaring:
+            return None
+
+        def order(a: PackageResult, b: PackageResult) -> int:
+            by_live = int(live(b)) - int(live(a))
+            if by_live:
+                return by_live
+            by_version = compare_semver(b.manifest.get("version"), a.manifest.get("version"))
+            if by_version:
+                return by_version
+            da, db = utf16_key(a.digest or ""), utf16_key(b.digest or "")
+            return -1 if da < db else 1 if da > db else 0
+
+        result = sorted(declaring, key=cmp_to_key(order))[0]
+        assert result.structure is not None
+        slot = next(sl for sl in result.structure.slots if sl["iri"] == iri)
+        available: dict[str, dict[str, Any]] = {}
+        for m in result.members:
+            child = m.result
+            if m.status != "resolved" or child is None or not child.valid:
+                continue
+            cid = child.manifest.get("id")
+            if cid not in slot["editions"] or cid in available:
+                continue
+            language = child.manifest.get("language")
+            locales = child.manifest.get("locales")
+            available[cid] = {
+                "language": language if isinstance(language, str) and language != "" else None,
+                "locales": [x for x in locales if isinstance(x, str)] if isinstance(locales, list) else [],
+                "result": child,
+            }
+        language = result.manifest.get("language")
+        return {
+            "slot": slot,
+            "available": available,
+            "index": index,
+            "now": now,
+            "language": language if isinstance(language, str) else None,
+        }
+
+    def editions(self, iri: str) -> list[dict[str, Any]]:
+        """Contract §10: the editions of a slot that can be chosen, ordered by id."""
+        found = self._slot(iri)
+        if found is None:
+            return []
+        slot, available = found["slot"], found["available"]
+        out: list[dict[str, Any]] = []
+        for eid in js_sorted(available):
+            e = available[eid]
+            manifest = e["result"].manifest
+            item: dict[str, Any] = {"id": eid, "version": manifest.get("version")}
+            if e["language"]:
+                item["language"] = e["language"]
+            if isinstance(manifest.get("title"), str):
+                item["title"] = manifest["title"]
+            item["default"] = slot.get("default") == eid
+            out.append(item)
+        return out
+
+    def choose_edition(self, iri: str, locale: Any = None) -> str | None:
+        """Contract §10: the id of the edition a search with this locale keeps, or None."""
+        found = self._slot(iri)
+        if found is None:
+            return None
+        # Package spec §7.4, "Choosing": as a search with no audience set, only editions with a record that passes the
+        # default retrieval policy.
+        index, now = found["index"], found["now"]
+        loaded = {p.result.digest for p in self.library.packages}
+
+        def returns(r: PackageResult) -> bool:
+            key = f"{js_string(r.manifest.get('id'))}@{js_string(r.manifest.get('version'))}"
+            return r.digest in loaded and summary_passes(
+                file_summary(r), now, superseded=bool(index[0].get(key)), include_all=False
+            )
+
+        available = {k: e for k, e in found["available"].items() if returns(e["result"])}
+        return choose_edition(found["slot"], available, locale, found["language"])
+
     def descendants(self, iri: str) -> list[str]:
         """Every concept below ``iri`` by hierarchy or parts, transitively."""
         out: set[str] = set()
         stack = [iri]
         while stack:
             n = stack.pop()
-            for e in [*self.graph.in_("broader", n), *self.graph.out("hasPart", n)]:
+            for e in [*self.graph.in_("broader", n), *self.graph.out("hasPart", n), *self.graph.out("workExample", n)]:
                 if e["iri"] not in out and e["iri"] != iri:
                     out.add(e["iri"])
                     stack.append(e["iri"])
@@ -159,7 +259,11 @@ class StructureIndex:
                 n = stack.pop()
                 nxt = [
                     *(self.graph.in_("broader", n) if include in ("narrower", "both") else []),
-                    *(self.graph.out("hasPart", n) if include in ("parts", "both") else []),
+                    *(
+                        [*self.graph.out("hasPart", n), *self.graph.out("workExample", n)]
+                        if include in ("parts", "both")
+                        else []
+                    ),
                 ]
                 for e in nxt:
                     if e["iri"] not in wanted:

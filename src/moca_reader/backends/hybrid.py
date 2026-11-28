@@ -67,7 +67,10 @@ class HybridBackend:
     def _fuse(self, query: str, filters: dict[str, Any]) -> list[dict[str, Any]]:
         """Contract §9.2, §9.6: ranks are positions in each backend's whole ranking before any filter, so filters never
         change a score; filters pushed down only decide which fused hits pass."""
+        # Unfiltered for ranking, but with every representation when the search asked for it (contract §9.5).
         unfiltered: dict[str, Any] = {"digests": filters.get("digests"), "exclude": []}
+        if filters.get("everyRepresentation") is True:
+            unfiltered["everyRepresentation"] = True
         lexical = self.lexical.search(query, sys.maxsize, unfiltered)
         dense = self.dense.search(query, sys.maxsize, unfiltered)
         passing: set[str] | None = None
