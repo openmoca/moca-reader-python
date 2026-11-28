@@ -188,6 +188,9 @@ def actual_for(root: str, c: dict[str, Any]) -> dict[str, Any]:
             "related": lambda: [concept_item(x) for x in s.related(iri)],
             "sequence": lambda: None if (seq := s.sequence(iri)) is None else [concept_item(x) for x in seq],
             "nodes": lambda: [r["node"]["ref"] for r in s.nodes(iri, include=a.get("include", "none"))],
+            # Package spec §7.4, contract §10: a slot's editions, and the one a locale chooses.
+            "editions": lambda: s.editions(iri),
+            "chooseEdition": lambda: s.choose_edition(iri, a.get("locale")),
         }
         return {"codes": [d.code for d in library.diagnostics.items], "result": ops[c["op"]]()}
 
@@ -239,6 +242,8 @@ def actual_for(root: str, c: dict[str, Any]) -> dict[str, Any]:
             "limit": s.get("limit", 50),
             "include_all": s.get("includeAll", False),
             "locale": s.get("locale"),
+            "locale_mode": s.get("localeMode"),
+            "editions": s.get("editions"),
             "concepts": s.get("concepts"),
             "scope": s.get("scope"),
             "up_to": s.get("upTo"),
@@ -262,15 +267,23 @@ def actual_for(root: str, c: dict[str, Any]) -> dict[str, Any]:
             else:
                 store.ingest(library, ingest_terms, ingest_limits)
                 codes.extend(d.code for d in store.ingest_diagnostics)
+
             # Members' locations come from the member resolver, so compare normalised paths (separators on Windows).
-            allow = {os.path.normcase(os.path.normpath(os.path.join(root, t))) for t in o.get("allow") or []}
-            allowed = [
-                package_state(p.result)
-                for p in library.packages
-                if p.result.source
-                and p.result.source.location
-                and os.path.normcase(os.path.normpath(p.result.source.location)) in allow
-            ]
+            def located(targets: Any) -> set[str]:
+                return {os.path.normcase(os.path.normpath(os.path.join(root, t))) for t in targets or []}
+
+            def at(result: Any, places: set[str]) -> bool:
+                return bool(
+                    result.source
+                    and result.source.location
+                    and os.path.normcase(os.path.normpath(result.source.location)) in places
+                )
+
+            allow_at, withhold_at = located(o.get("allow")), located(o.get("withhold"))
+            loaded = [p.result for p in library.packages if at(p.result, allow_at)]
+            # Contract §9.4: `withhold` names loaded packages whose states the host cannot give when the search asks.
+            allowed = [package_state(r) for r in loaded if not at(r, withhold_at)]
+            allow_digests = [r.digest for r in loaded if r.digest] if o.get("withhold") else None
             # Contract §9.4: the structure source, packages read into a small library whose structure the hooks see.
             structure = None
             if o.get("structure"):
@@ -280,7 +293,7 @@ def actual_for(root: str, c: dict[str, Any]) -> dict[str, Any]:
                     if source_result.valid:
                         structure.add(source_result)
             store_search = Search(
-                StoreScope(allowed, lambda: now, o.get("allowUnsignedRelations") is True, structure),
+                StoreScope(allowed, lambda: now, o.get("allowUnsignedRelations") is True, structure, allow_digests),
                 store,
                 audiences=o.get("audiences"),
                 allow_unlabelled=o.get("allowUnlabelled") is True,
@@ -361,6 +374,7 @@ def actual_for(root: str, c: dict[str, Any]) -> dict[str, Any]:
         "publisher": result.publisher,
         "url": result.url,
         "contributors": result.contributors,
+        "localeCoverage": result.locale_coverage,
         "terms": result.terms,
         "issuedCopy": result.issued_copy,
         "evidenceMatched": evidence_matched,
