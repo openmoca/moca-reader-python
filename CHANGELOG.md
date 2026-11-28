@@ -2,6 +2,45 @@
 
 All notable changes to `moca-reader`. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## Unreleased: 0.8.0
+
+For moca-spec 0.8.0: content in more than one language, and store states. `MOCA_VERSION` is `0.8`.
+
+### Added
+
+- **A locale list** (package spec §5.4): `search(locale=...)` takes a tag or a priority list. Each entry, then each
+  truncation of it, finds an exact tag, else the lowest tag that starts with it; an entry that names a script never
+  matches another script. At most 16 entries of at most 35 characters are kept; the rest are dropped and counted in
+  `S014_LOCALE_TRIMMED` (info), which never names them. New module `moca_reader.locale`.
+- **`locale_mode`** (contract §9): `"choose"` (the default), `"first"` (records in the first matching entry's
+  language first, then the next, stably; the search reads at most 1,000 candidates unless the host sets
+  `max_candidates`, and reaching the bound is `S010`) or `"only"` (records in a listed language only).
+- **Edition groups** (package spec §7.4): a composite's `structure.ttl` can group its members as editions of one
+  slot (`schema:workExample`, `moca:defaultEdition`). With a locale, a search keeps one edition per slot, chosen
+  among the editions it can return; `editions="all"` keeps every one. `library.structure.editions(iri)` and
+  `choose_edition(iri, locale)` (contract §10). New codes `O006`, `O007`, `S012`, `S013`. New modules
+  `moca_reader.editions` and `moca_reader.availability`.
+- **Store states** (contract §9.4): a package state carries the package's window, a summary of what its files can
+  return, each node's representations and node languages, so a store search chooses languages and editions as a
+  library search does. `StoreScope(allow=...)` names loaded packages; one with no state withholds every record and
+  reports `S011_STATE_MISSING`.
+- **Caption tracks** (package spec §5.7): `moca.tracks` lists WebVTT tracks for a node's media, each with its
+  language, kind and label. Citation records carry the tracks that stand; the others are reported (`C005`, `C006`).
+- **A node's own language** (package spec §5.3): a default file's `moca.language` tags its node. A translation with
+  the node's own tag is ignored (`C012_TRANSLATION_SAME_TAG`).
+- **Coverage** (Reader interface §4): `PackageResult.locale_coverage`, for each language how many nodes come in it,
+  and of how many.
+- Relation types `translationOf` and `editionOf`, which only report. `A011_SIGNER_SCOPE_WIDE` for a trust-root
+  `ids` entry that names no host or path.
+
+### Changed
+
+- A translation inherits its default file's `moca.concepts`, `status`, `stale_after`, `moca.valid_from`,
+  `moca.valid_until` and `moca.contested_by` when it writes none, each key on its own, as it already did
+  `moca.audience` (package spec §5.4). New module `moca_reader.inherit`.
+- A retired translation falls back as a missing one does (contract §9.2 step 5.4).
+- The vendored schemas follow moca-spec 0.8.0.
+
 ## [0.7.0] - 2026-11-15
 
 For moca-spec 0.7.0 ([moca-spec#5](https://github.com/openmoca/moca-spec/issues/5) and

@@ -44,9 +44,9 @@ same JSON every MOCA Reader produces (`citation-record.schema.json`).
 
 | Name | Purpose |
 | --- | --- |
-| `read_package(target, *, trust_root, resolve_member, strict, limits, known_profiles, now)` | Read and check a package: a path, a `.moca`/`.zip` path, archive bytes (`bytes`, `bytearray` or `memoryview`, read in place: do not change them during the read), or a host source with `list()` and `read(path)`. The result's `terms` holds the creator's terms as written, their problems and their authority (contract §15.1). |
+| `read_package(target, *, trust_root, resolve_member, strict, limits, known_profiles, now)` | Read and check a package: a path, a `.moca`/`.zip` path, archive bytes (`bytes`, `bytearray` or `memoryview`, read in place: do not change them during the read), or a host source with `list()` and `read(path)`. The result's `terms` holds the creator's terms as written, their problems and their authority (contract §15.1); `locale_coverage` says how many nodes come in each language (Reader interface §4). |
 | `Library(clock=, overlays=, limits=)` | Holds verified packages, with bound sidecar chunks: `add`, `citations`, `get`, `search`, `structure`. |
-| `Search(source, backend, audiences=, hooks=, max_candidates=, terms_limits=)` | One entry point over a backend: `search(query, limit=, include_all=, locale=, concepts=, scope=, up_to=, terms=)`. The gate always runs last. `terms` is the host's terms request (contract §15.4): with it, the gate also removes records whose creator's terms do not allow the use, and each record carries its resolved terms; without it, terms remove nothing. `terms_limits` are the host's own floors. `source` is a `Library`, or a `StoreScope(package_states, clock)` for a store backend: `package_state(result)` for each loaded package, so every library- and trust-dependent field is recomputed (contract §9.4). |
+| `Search(source, backend, audiences=, hooks=, max_candidates=, terms_limits=)` | One entry point over a backend: `search(query, limit=, include_all=, locale=, locale_mode=, editions=, concepts=, scope=, up_to=, terms=)`. The gate always runs last. `locale` is a tag or a priority list (package spec §5.4); `locale_mode` is `"choose"`, `"first"` or `"only"`; `editions="all"` keeps every edition of a slot (§7.4). `terms` is the host's terms request (contract §15.4): with it, the gate also removes records whose creator's terms do not allow the use, and each record carries its resolved terms; without it, terms remove nothing. `terms_limits` are the host's own floors. `source` is a `Library`, or a `StoreScope(package_states, clock, allow=)` for a store backend: `package_state(result)` for each loaded package, so every library- and trust-dependent field is recomputed (contract §9.4). |
 | `map_time(record, from_source, to_source, t)` | The same moment on another media description of the record's node: switch between the audio and video versions of an episode (package spec §5.7). `None` when it is not there. |
 | `LexicalBackend`, `DenseBackend`, `MemoryStoreBackend`, `HybridBackend` | BM25 over package text or sidecar chunks; sidecar vectors with a host embedder (`S006`, `S007`); a reference in-memory store; Reciprocal Rank Fusion of a lexical and a dense backend. |
 | `Embedder` | The protocol a host embedder follows: `name`, `version`, `dimensions`, `query_prefix`, `document_prefix`, `embed(texts, role)`. |
@@ -57,7 +57,7 @@ same JSON every MOCA Reader produces (`citation-record.schema.json`).
 | `TrustRoot` | A host trust root, from a path or a dict. |
 | `flat_metadata(record)` | The consuming guide's flat `moca_*` fields for a citation record, for vector stores. |
 | `terms_request(destination=, conditions=, terms=)` | A terms request for an app that hands records to a model: `ai` at `provider` unless it declares `device` or `host`. The framework bindings apply one to every search. |
-| `library.structure` | `concept`, `requires`, `required_by`, `parts`, `narrower`, `broader`, `related`, `sequence`, `descendants`, `nodes`. |
+| `library.structure` | `concept`, `requires`, `required_by`, `parts`, `narrower`, `broader`, `related`, `sequence`, `descendants`, `nodes`, `editions`, `choose_edition`. |
 
 The API is synchronous.
 
@@ -112,10 +112,36 @@ way, so they return the same results:
   character (with its marks) and each pair of neighbouring characters.
 - No stemming. A host that needs it supplies its own lexical backend.
 - Without a locale, every language of a node is searched and its best match
-  returned; with one, the representation package spec §5 selects.
+  returned; with one, the representation package spec §5.4 selects for it.
 
 Characters added in very recent Unicode versions can tokenise differently
 across Readers, because each language runtime ships its own Unicode data.
+
+## Content in more than one language
+
+A node can have translations (`page.fr.md` beside `page.md`), and a composite
+can group whole packages as editions of one work (package spec §5.4, §7.4).
+Pass the reader's languages in order:
+
+```python
+records = search.search(
+    "refund window",
+    locale=["fr-CA", "fr", "en"],  # at most 16 entries, each at most 35 characters
+    locale_mode="first",  # or "choose" (the default) or "only"
+)
+```
+
+- Each node gives the representation the list finds first; a translation that is
+  deprecated, out of force or outside the audience set falls back as a missing
+  one does. A translation takes what it does not write from its default file.
+- `locale_mode="first"` puts records in the first entry's language first, then
+  the next; `"only"` keeps records in a listed language only.
+- With a locale, each edition group keeps one edition: the one the list finds,
+  else the default edition. `editions="all"` keeps them all.
+  `library.structure.editions(iri)` lists a group's editions.
+- Citation records carry a node's caption tracks (`node.tracks`), and a default
+  file's `moca.language` tags its node.
+- Package states carry what a store search needs to choose the same way.
 
 ## Conformance
 
@@ -125,7 +151,7 @@ asks:
 | | |
 | --- | --- |
 | Class | Reader |
-| Contract version | 0.7.0 |
+| Contract version | 0.8.0 |
 | Implemented | Archives, host sources, DSSE attestations, sidecars (lexical and dense), the ontology profile, creators' terms and the terms gate |
 | Limits | The contract §3 defaults (`moca_reader.source.DEFAULT_LIMITS`, set with `limits=`), with at most 256 attestation files of 1 MiB each. JSON and frontmatter nested more than 64 levels deep (fixed, contract §3) are malformed |
 | Encryption | `read_package(..., decryptor=AGE_DECRYPTOR, key_provider=...)`, with `AGE_DECRYPTOR` from `moca_reader.age` (on `cryptography`, already a dependency). Without a decryptor, an envelope is recognised and reported with `E001`, and nothing inside it is exposed. `bind_envelope_sidecar` opens an envelope's `index.age` the same way. Decrypted bytes stay in memory, and are zeroed once read, so an opened envelope's `result.source` is `None` |
